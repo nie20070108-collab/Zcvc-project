@@ -1,0 +1,35 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ExcelTools, downloadOnlineExcel } from './ExcelTools';
+type Competition={id:string;title:string};
+type Result={id:string;competitionTitle:string;name:string;phoneMasked:string;status:'IN_PROGRESS'|'SUBMITTED'|'EXPIRED';totalScore:number|null;startedAt:string;finishedAt:string|null};
+type Page={items:Result[];total:number;pageSize:number};
+type Offline={id:string;competitionTitle:string;name:string;phoneMasked:string;score:number;completedAt:string;source:string};
+type OfflinePage={items:Offline[];total:number;pageSize:number};
+export function Results({csrfToken}:{csrfToken:string}){
+  const [offlinePage,setOfflinePage]=useState(1),[offline,setOffline]=useState<OfflinePage|null>(null),[offlineRefresh,setOfflineRefresh]=useState(0),[offlineError,setOfflineError]=useState('');
+  const [competition,setCompetition]=useState(''),[status,setStatus]=useState(''),[page,setPage]=useState(1);
+  const [stats,setStats]=useState<{attemptCount:number;completedCount:number;averageScore:number|null}|null>(null);
+  const [competitions,setCompetitions]=useState<Competition[]>([]),[data,setData]=useState<Page|null>(null),[error,setError]=useState('');
+  const load=useCallback(async()=>{setError('');try{const params=new URLSearchParams({page:String(page),pageSize:'20'});if(competition)params.set('competitionId',competition);if(status)params.set('status',status);const r=await fetch('/api/v1/admin/results?'+params,{credentials:'same-origin'});if(!r.ok)throw new Error(r.status===403?'当前账号没有成绩管理权限。':'成绩加载失败，请稍后重试。');setData(await r.json());}catch(e){setError(e instanceof Error?e.message:'加载失败');}},[page,competition,status]);
+  useEffect(()=>{void load();},[load]);
+  useEffect(()=>{fetch('/api/v1/admin/competitions?page=1&pageSize=100',{credentials:'same-origin'}).then(r=>r.ok?r.json():Promise.reject()).then(r=>setCompetitions(r.items)).catch(()=>{});},[]);
+  useEffect(()=>{let active=true;const params=new URLSearchParams();if(competition)params.set('competitionId',competition);fetch('/api/v1/admin/results/stats?'+params,{credentials:'same-origin'}).then(r=>{if(!r.ok)throw new Error();return r.json();}).then(value=>{if(active)setStats(value);}).catch(()=>{if(active)setStats(null);});return()=>{active=false;};},[competition]);
+  useEffect(()=>{let active=true;const params=new URLSearchParams({page:String(offlinePage)});if(competition)params.set('competitionId',competition);fetch('/api/v1/admin/excel/offline?'+params,{credentials:'same-origin'}).then(r=>{if(!r.ok)throw new Error();return r.json();}).then(value=>{if(active){setOffline(value);setOfflineError('');}}).catch(()=>{if(active)setOfflineError('线下成绩加载失败。');});return()=>{active=false;};},[competition,offlinePage,offlineRefresh]);
+  async function exportOnline(){try{setError('');await downloadOnlineExcel(csrfToken,competition,status);}catch(e){setError(e instanceof Error?e.message:'导出失败');}}
+  async function exportCsv(){
+    setError('');
+    try {
+      const r=await fetch('/api/v1/admin/results/export',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','x-csrf-token':csrfToken},body:JSON.stringify({competitionId:competition,status})});
+      if(!r.ok)throw new Error('导出失败，请检查权限或缩小筛选范围。');
+      const blob=await r.blob(), url=URL.createObjectURL(blob), link=document.createElement('a');link.href=url;link.download='quiz-results.csv';link.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(e){setError(e instanceof Error?e.message:'导出失败');}
+  }
+  return <><div className="eyebrow">RESULTS</div><h1>成绩管理</h1><p>查看答卷状态和分数，手机号默认脱敏显示。</p>{error && <div className="error" role="alert">{error}</div>}
+    {stats && <div className="grid results-stats"><section><span>参与人次</span><strong>{stats.attemptCount}</strong><p>按答卷次数统计</p></section><section><span>已完成</span><strong>{stats.completedCount}</strong><p>包含提交和超时结算</p></section><section><span>平均分</span><strong>{stats.averageScore===null ? "—" : stats.averageScore.toFixed(1)}</strong><p>按已结算答卷计算</p></section></div>}
+    <section className="panel results-panel"><div className="category-form results-filters"><label>活动筛选<select value={competition} onChange={e=>{setCompetition(e.target.value);setPage(1);setOfflinePage(1);}}><option value="">全部活动</option>{competitions.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label><label>答卷状态<select value={status} onChange={e=>{setStatus(e.target.value);setPage(1);}}><option value="">全部状态</option><option value="IN_PROGRESS">答题中</option><option value="SUBMITTED">已提交</option><option value="EXPIRED">已超时</option></select></label></div>
+    <div className="results-actions"><button type="button" className="secondary" onClick={()=>void exportCsv()}>导出筛选结果（CSV）</button><button type="button" className="secondary" onClick={()=>void exportOnline()}>导出在线成绩 Excel</button></div><div className="panel-title results-list-title">答卷列表 <small>共 {data?.total ?? 0} 条</small></div><div className="table-wrap"><table><thead><tr><th>活动</th><th>姓名</th><th>手机号</th><th>状态</th><th>成绩</th><th>开始时间</th><th>完成时间</th></tr></thead><tbody>{data?.items.map(a=><tr key={a.id}><td>{a.competitionTitle}</td><td>{a.name}</td><td>{a.phoneMasked}</td><td>{a.status==='IN_PROGRESS'?'答题中':a.status==='SUBMITTED'?'已提交':'已超时'}</td><td>{a.totalScore??'—'}</td><td>{new Date(a.startedAt).toLocaleString()}</td><td>{a.finishedAt?new Date(a.finishedAt).toLocaleString():'—'}</td></tr>)}</tbody></table></div>{data && !data.items.length && <p className="empty">暂无答卷记录。</p>}
+    <div className="pagination"><button className="secondary" type="button" disabled={page<=1} onClick={()=>setPage(page-1)}>上一页</button><span>第 {page} 页</span><button className="secondary" type="button" disabled={!data || page*data.pageSize>=data.total} onClick={()=>setPage(page+1)}>下一页</button></div>
+    <p>以上统计和列表仅包含在线答卷；超时答卷由后台定期结算。</p></section>
+    <ExcelTools kind="offline" csrfToken={csrfToken} competitionId={competition} onImported={()=>{setOfflinePage(1);setOfflineRefresh(n=>n+1);}} />
+    <section className="panel"><div className="panel-title">线下成绩 <small>共 {offline?.total??0} 条</small></div>{offlineError && <div className="error" role="alert">{offlineError}</div>}<div className="table-wrap"><table><thead><tr><th>活动</th><th>姓名</th><th>手机号</th><th>分数</th><th>完成时间</th><th>来源</th></tr></thead><tbody>{offline?.items.map(item=><tr key={item.id}><td>{item.competitionTitle}</td><td>{item.name}</td><td>{item.phoneMasked}</td><td>{item.score}</td><td>{new Date(item.completedAt).toLocaleString()}</td><td>{item.source}</td></tr>)}</tbody></table></div>{offline && !offline.items.length && <p className="empty">暂无线下成绩。</p>}<div className="pagination"><button className="secondary" type="button" disabled={offlinePage<=1} onClick={()=>setOfflinePage(n=>n-1)}>上一页</button><span>第 {offlinePage} 页</span><button className="secondary" type="button" disabled={!offline || offlinePage*offline.pageSize>=offline.total} onClick={()=>setOfflinePage(n=>n+1)}>下一页</button></div></section></>;
+}

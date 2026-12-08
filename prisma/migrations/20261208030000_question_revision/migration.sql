@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE `questions` ADD COLUMN `version` INTEGER UNSIGNED NOT NULL DEFAULT 1;
+

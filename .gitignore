@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+storage/uploads/
+research/
+*.log
+
+# Generated Prisma client
+apps/api/src/generated/prisma/
+.npm-cache/
+.npm-cache/

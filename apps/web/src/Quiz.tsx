@@ -1,0 +1,44 @@
+import React, { useEffect, useState } from 'react';
+import './quiz.css';
+type Competition={id:string;title:string;description:string;startAt:string;endAt:string;durationSeconds:number};
+type Q={id:string;ordinal:number;question:{type:'SINGLE'|'MULTIPLE'|'TRUE_FALSE';title:string;options:{id:string;content:string}[]};selectedOptionIds:string[];revision:number};
+type Attempt={id:string;competitionId:string;competitionTitle:string;status:'IN_PROGRESS'|'SUBMITTED'|'EXPIRED';expiresAt:string;serverTime:string;score:number|null;maxScore:number|null;questions:Q[]};
+async function api<T>(path:string,init?:RequestInit):Promise<T>{
+  const res=await fetch('/api/v1'+path,{...init,credentials:'same-origin',headers:{'content-type':'application/json',...init?.headers}});
+  const data=await res.json();
+  if(!res.ok){const messages:Record<string,string>={NOT_AVAILABLE:'活动尚未开始或已经结束。',INVALID_INPUT:'请检查姓名、手机号和答案。',VERSION_CONFLICT:'答案已在其他页面更新，请刷新后重试。',CLOSED:'答题已结束。',UNAUTHENTICATED:'答题凭证已过期，无法恢复此答卷。',RATE_LIMITED:'操作过于频繁，请稍后再试。',IDEMPOTENCY_CONFLICT:'报名信息与先前提交的不一致，请重新开始。'};throw new Error(messages[data.error?.code]||'操作失败，请稍后重试。');}return data as T;
+}
+let initPromise: Promise<[{items:Competition[]},{csrfToken:string}]> | undefined;
+const initialize = () => initPromise ??= Promise.all([api<{items:Competition[]}>('/public/competitions'),api<{csrfToken:string}>('/participant/session',{method:'POST'})]).catch(error => { initPromise = undefined; throw error; });
+export function Quiz(){
+  const [items,setItems]=useState<Competition[]>([]),[selected,setSelected]=useState<Competition|null>(null);
+  const [rankingEvents,setRankingEvents]=useState<Array<{id:string;title:string}>>([]);
+  const [ranking,setRanking]=useState<Array<{rank:number;name:string;score:number}>|null>(null);
+  const [name,setName]=useState(''),[phone,setPhone]=useState(''),[csrf,setCsrf]=useState('');
+  const [attempt,setAttempt]=useState<Attempt|null>(null),[clock,setClock]=useState(Date.now()),[offset,setOffset]=useState(0);
+  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true);
+  const read=async(id:string)=>{const a=await api<Attempt>(`/attempts/${id}`);setOffset(new Date(a.serverTime).getTime()-Date.now());setAttempt(a);return a;};
+  useEffect(()=>{let active=true;initialize().then(async([list,s])=>{if(!active)return;setItems(list.items);setCsrf(s.csrfToken);const stored=sessionStorage.getItem('zcvc_attempt');if(stored){try{await read(stored);}catch{sessionStorage.removeItem('zcvc_attempt');}}}).catch(e=>{if(active)setError(e instanceof Error?e.message:'加载失败');}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[]);
+  useEffect(()=>{let active=true;api<{items:Array<{id:string;title:string}>}>('/public/rankings').then(r=>{if(active)setRankingEvents(r.items);}).catch(()=>{});return()=>{active=false;};},[]);
+  useEffect(()=>{if(!attempt||attempt.status!=='IN_PROGRESS')return;const t=window.setInterval(()=>setClock(Date.now()),1000);return()=>clearInterval(t);},[attempt?.id,attempt?.status]);
+  useEffect(()=>{if(attempt?.status==='IN_PROGRESS' && clock+offset>=new Date(attempt.expiresAt).getTime()){void read(attempt.id).catch(()=>setError('无法确认答题状态，请刷新页面。'));}},[attempt?.id,attempt?.status,attempt?.expiresAt,clock,offset]);
+  async function start(e:React.FormEvent){e.preventDefault();if(!selected)return;setBusy(true);setError('');
+    try {const storageKey='zcvc_start_'+selected.id;let key=sessionStorage.getItem(storageKey);if(!key){key=crypto.randomUUID();sessionStorage.setItem(storageKey,key);}
+      const r=await api<{id:string}>(`/competitions/${selected.id}/attempts`,{method:'POST',headers:{'x-csrf-token':csrf},body:JSON.stringify({name,phone,idempotencyKey:key})});sessionStorage.setItem('zcvc_attempt',r.id);await read(r.id);
+    }catch(e){setError(e instanceof Error?e.message:'报名失败');}finally{setBusy(false);}
+  }
+  async function choose(q:Q,option:string,checked:boolean){if(!attempt||busy)return;const values=q.question.type==='MULTIPLE'?(checked?[...q.selectedOptionIds,option]:q.selectedOptionIds.filter(v=>v!==option)):[option];setBusy(true);setError('');
+    try{const data=await api<{revision:number}>(`/attempts/${attempt.id}/questions/${q.id}`,{method:'PUT',headers:{'x-csrf-token':csrf},body:JSON.stringify({selectedOptionIds:values,expectedRevision:q.revision})});setAttempt({...attempt,questions:attempt.questions.map(x=>x.id===q.id?{...x,selectedOptionIds:values,revision:data.revision}:x)});}
+    catch(e){setError(e instanceof Error?e.message:'保存失败');try{await read(attempt.id);}catch{}}finally{setBusy(false);}
+  }
+  async function showRanking(id:string){setError('');try{const r=await api<{items:Array<{rank:number;name:string;score:number}>}>(`/public/competitions/${id}/ranking`);setRanking(r.items);}catch{setError('排行榜未开启或活动尚未结束。');}}
+  async function submit(){if(!attempt||!window.confirm('确定提交答卷吗？提交后不能再修改。'))return;setBusy(true);setError('');try{await api(`/attempts/${attempt.id}/submit`,{method:'POST',headers:{'x-csrf-token':csrf},body:'{}'});await read(attempt.id);}catch(e){setError(e instanceof Error?e.message:'提交失败');}finally{setBusy(false);}}
+  function exit(){sessionStorage.removeItem('zcvc_attempt');if(selected)sessionStorage.removeItem('zcvc_start_'+selected.id);setAttempt(null);setRanking(null);setSelected(null);setName('');setPhone('');setError('');void api<{items:Competition[]}>('/public/competitions').then(r=>setItems(r.items)).catch(()=>setError('活动列表加载失败')); }
+  const remaining=attempt?Math.max(0,Math.ceil((new Date(attempt.expiresAt).getTime()-(clock+offset))/1000)):0;
+  return <><header><a className="brand" href="/"><span>闽</span><div><strong>山海福建</strong><small>FUJIAN CULTURE &amp; TOURISM</small></div></a><nav aria-label="主导航"><a href="/">首页</a><a href="/contents">文旅探索</a><a href="/quiz" aria-current="page">知识竞赛</a></nav></header><main className="quiz-page"><div className="kicker">KNOWLEDGE CHALLENGE</div><h1>知识竞赛</h1>
+    {error && <div className="quiz-error" role="alert">{error}</div>}
+    {loading?<p>正在加载活动…</p>:attempt?<><section className="quiz-panel"><h2>{attempt.competitionTitle}</h2>{attempt.status==='IN_PROGRESS'?<><p>剩余时间：{Math.floor(remaining/60)} 分 {remaining%60} 秒</p><p>选择答案后会自动保存，刷新本页面可继续答题。</p></>:<><p>{attempt.status==='EXPIRED'?'答题时间已结束':'答卷已提交'}</p><p>{attempt.score===null?'当前活动暂不展示成绩。':`得分：${attempt.score} / ${attempt.maxScore}`}</p><button onClick={exit}>返回活动列表</button> <button type="button" onClick={()=>void showRanking(attempt.competitionId)}>查看排行榜</button>{ranking && <div><h3>排行榜</h3>{ranking.length ? <ol>{ranking.map(r=><li key={r.rank}>{r.name}：{r.score} 分</li>)}</ol> : <p>暂无成绩。</p>}</div>}</>}</section>
+      {attempt.status==='IN_PROGRESS' && <><div className="quiz-questions">{attempt.questions.map(q=><section className="quiz-panel" key={q.id}><h3>{q.ordinal}. {q.question.title}</h3><p>{q.question.type==='MULTIPLE'?'多选题':q.question.type==='TRUE_FALSE'?'判断题':'单选题'}</p>{q.question.options.map(o=><label className="quiz-option" key={o.id}><input type={q.question.type==='MULTIPLE'?'checkbox':'radio'} name={'q'+q.id} disabled={busy} checked={q.selectedOptionIds.includes(o.id)} onChange={e=>void choose(q,o.id,e.target.checked)}/><span>{o.content}</span></label>)}</section>)}</div><button className="primary" disabled={busy} onClick={()=>void submit()}>提交答卷</button></>}
+    </>:selected?<section className="quiz-panel"><button className="quiz-link" onClick={()=>{sessionStorage.removeItem('zcvc_start_'+selected.id);setSelected(null);setError('');}}>← 返回活动列表</button><h2>{selected.title}</h2><p>{selected.description}</p><p>答题时间：{Math.ceil(selected.durationSeconds/60)} 分钟</p><form onSubmit={start}><label>姓名<input required maxLength={50} value={name} onChange={e=>setName(e.target.value)} /></label><label>手机号<input required inputMode="numeric" pattern="1[3-9][0-9]{9}" maxLength={11} value={phone} onChange={e=>setPhone(e.target.value)} /></label><p>手机号仅用于竞赛记录，不需要注册账号。</p><button disabled={busy||!csrf}>开始答题</button></form></section>:<section><p>选择活动，填写姓名和手机号即可参加。</p>{items.length?items.map(item=><article className="quiz-panel" key={item.id}><h2>{item.title}</h2><p>{item.description}</p><p>活动时间：{new Date(item.startAt).toLocaleString()} 至 {new Date(item.endAt).toLocaleString()}</p><button disabled={new Date(item.startAt).getTime()>Date.now()} onClick={()=>setSelected(item)}>{new Date(item.startAt).getTime()>Date.now()?'尚未开始':'参加活动'}</button></article>):<div className="quiz-panel">当前没有可参加的活动。</div>}{rankingEvents.length>0 && <section className="quiz-panel"><h2>已结束活动排行榜</h2>{rankingEvents.map(e=><button key={e.id} type="button" onClick={()=>void showRanking(e.id)}>{e.title}</button>)}{ranking && (ranking.length?<ol>{ranking.map(r=><li key={r.rank}>{r.name}：{r.score} 分</li>)}</ol>:<p>暂无成绩。</p>)}</section>}</section>}
+  </main><footer><strong>山海福建</strong><span>福建文旅展示与知识竞赛平台</span></footer></>;
+}

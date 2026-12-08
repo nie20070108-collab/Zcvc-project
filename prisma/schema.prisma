@@ -1,0 +1,388 @@
+// T02 database models. Use an isolated database for development migrations.
+generator client {
+  provider = "prisma-client"
+  output   = "../apps/api/src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum AdminStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum RoleCode {
+  SUPER_ADMIN
+  CONTENT_ADMIN
+  QUIZ_ADMIN
+}
+
+model AdminUser {
+  id           BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  username     String       @unique @db.VarChar(64)
+  passwordHash String       @map("password_hash") @db.VarChar(255)
+  nickname     String       @db.VarChar(100)
+  status       AdminStatus  @default(ACTIVE)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.DateTime(3)
+  roles        UserRole[]
+  sessions     AdminSession[]
+  auditLogs    AuditLog[]
+
+  @@map("users")
+}
+
+model Role {
+  id    BigInt     @id @default(autoincrement()) @db.UnsignedBigInt
+  code  RoleCode   @unique
+  name  String     @db.VarChar(100)
+  users UserRole[]
+
+  @@map("roles")
+}
+
+model UserRole {
+  userId BigInt    @map("user_id") @db.UnsignedBigInt
+  roleId BigInt    @map("role_id") @db.UnsignedBigInt
+  user   AdminUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model AdminSession {
+  idHash    String    @id @map("id_hash") @db.Char(64)
+  userId    BigInt    @map("user_id") @db.UnsignedBigInt
+  data      Json
+  expiresAt DateTime  @map("expires_at") @db.DateTime(3)
+  user      AdminUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([userId])
+  @@map("sessions")
+}
+
+model AuditLog {
+  id         BigInt     @id @default(autoincrement()) @db.UnsignedBigInt
+  actorId    BigInt?    @map("actor_id") @db.UnsignedBigInt
+  action     String     @db.VarChar(100)
+  targetType String     @map("target_type") @db.VarChar(100)
+  targetId   String     @map("target_id") @db.VarChar(100)
+  metadata   Json?
+  createdAt  DateTime   @default(now()) @map("created_at") @db.DateTime(3)
+  actor      AdminUser? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([targetType, targetId])
+  @@map("audit_logs")
+}
+
+
+enum PublishStatus {
+  DRAFT
+  PUBLISHED
+  OFFLINE
+}
+
+enum RecordStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum QuestionKind {
+  SINGLE
+  MULTIPLE
+  TRUE_FALSE
+}
+
+enum CompetitionStatus {
+  DRAFT
+  PUBLISHED
+  ENDED
+}
+
+enum ResultPolicy {
+  NEVER
+  AFTER_SUBMIT
+  AFTER_END
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  EXPIRED
+}
+
+model SiteConfigVersion {
+  id          BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  configJson  Json      @map("config_json")
+  createdBy   BigInt    @map("created_by") @db.UnsignedBigInt
+  createdAt   DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  publishedAt DateTime? @map("published_at") @db.DateTime(3)
+  currentFor  SiteConfig? @relation("CurrentSiteVersion")
+
+  @@map("site_config_versions")
+}
+
+// A fixed singleton key is enforced by the service layer.
+model SiteConfig {
+  id                 Int                @id @default(1)
+  publishedVersionId BigInt?            @unique @map("published_version_id") @db.UnsignedBigInt
+  publishedVersion   SiteConfigVersion? @relation("CurrentSiteVersion", fields: [publishedVersionId], references: [id], onDelete: Restrict)
+
+  @@map("site_config")
+}
+
+model ContentCategory {
+  id        BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  name      String       @db.VarChar(100)
+  slug      String       @unique @db.VarChar(120)
+  status    RecordStatus @default(ACTIVE)
+  sortOrder Int          @default(0) @map("sort_order")
+  contents  Content[]
+
+  @@map("content_categories")
+}
+
+model Content {
+  id                 BigInt           @id @default(autoincrement()) @db.UnsignedBigInt
+  slug               String           @unique @db.VarChar(120)
+  categoryId         BigInt           @map("category_id") @db.UnsignedBigInt
+  status             PublishStatus    @default(DRAFT)
+  publishedVersionId BigInt?          @unique @map("published_version_id") @db.UnsignedBigInt
+  publishedAt        DateTime?        @map("published_at") @db.DateTime(3)
+  createdBy          BigInt           @map("created_by") @db.UnsignedBigInt
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.DateTime(3)
+  category           ContentCategory  @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  versions           ContentVersion[] @relation("ContentVersions")
+  publishedVersion   ContentVersion?  @relation("PublishedContentVersion", fields: [publishedVersionId], references: [id], onDelete: Restrict)
+
+  @@index([categoryId, status])
+  @@map("contents")
+}
+
+model ContentVersion {
+  id            BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  contentId     BigInt    @map("content_id") @db.UnsignedBigInt
+  title         String    @db.VarChar(120)
+  summary       String?   @db.VarChar(300)
+  bodyJson      Json?     @map("body_json")
+  coverMediaId  BigInt?   @map("cover_media_id") @db.UnsignedBigInt
+  version       Int
+  createdBy     BigInt    @map("created_by") @db.UnsignedBigInt
+  createdAt     DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  content       Content   @relation("ContentVersions", fields: [contentId], references: [id], onDelete: Cascade)
+  publishedFor  Content?  @relation("PublishedContentVersion")
+  coverMedia    Media?    @relation(fields: [coverMediaId], references: [id], onDelete: Restrict)
+
+  @@unique([contentId, version])
+  @@map("content_versions")
+}
+
+model Media {
+  id          BigInt           @id @default(autoincrement()) @db.UnsignedBigInt
+  storageKey  String           @unique @map("storage_key") @db.VarChar(255)
+  mimeType    String           @map("mime_type") @db.VarChar(100)
+  sizeBytes   Int              @map("size_bytes") @db.UnsignedInt
+  width       Int              @db.UnsignedInt
+  height      Int              @db.UnsignedInt
+  createdBy   BigInt           @map("created_by") @db.UnsignedBigInt
+  createdAt   DateTime         @default(now()) @map("created_at") @db.DateTime(3)
+  covers      ContentVersion[]
+  references  MediaReference[]
+
+  @@map("media")
+}
+
+model MediaReference {
+  id         BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  mediaId    BigInt @map("media_id") @db.UnsignedBigInt
+  entityType String @map("entity_type") @db.VarChar(64)
+  entityId   BigInt @map("entity_id") @db.UnsignedBigInt
+  versionId  BigInt @map("version_id") @db.UnsignedBigInt
+  media      Media  @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@unique([mediaId, entityType, entityId, versionId])
+  @@map("media_references")
+}
+
+model QuestionCategory {
+  id        BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  name      String       @db.VarChar(100)
+  status    RecordStatus @default(ACTIVE)
+  questions Question[]
+
+  @@map("question_categories")
+}
+
+model Question {
+  id          BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  categoryId  BigInt       @map("category_id") @db.UnsignedBigInt
+  type        QuestionKind
+  title       String       @db.VarChar(2000)
+  analysis    String?      @db.Text
+  status      RecordStatus @default(ACTIVE)
+  version     Int          @default(1) @db.UnsignedInt
+  createdBy   BigInt       @map("created_by") @db.UnsignedBigInt
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.DateTime(3)
+  category    QuestionCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  options     QuestionOption[]
+  competitionQuestions CompetitionQuestion[]
+
+  @@index([type, status])
+  @@map("questions")
+}
+
+model QuestionOption {
+  id         BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  questionId BigInt   @map("question_id") @db.UnsignedBigInt
+  content    String   @db.VarChar(500)
+  isCorrect  Boolean  @map("is_correct")
+  sortOrder  Int      @map("sort_order")
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, sortOrder])
+  @@map("question_options")
+}
+
+model Competition {
+  id             BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  title          String @db.VarChar(120)
+  description    String @db.Text
+  status         CompetitionStatus @default(DRAFT)
+  startAt        DateTime @map("start_at") @db.DateTime(3)
+  endAt          DateTime @map("end_at") @db.DateTime(3)
+  effectiveEndAt DateTime? @map("effective_end_at") @db.DateTime(3)
+  durationSeconds Int @map("duration_seconds") @db.UnsignedInt
+  resultPolicy   ResultPolicy @default(AFTER_SUBMIT) @map("result_policy")
+  rankingEnabled Boolean @default(false) @map("ranking_enabled")
+  publishedAt    DateTime? @map("published_at") @db.DateTime(3)
+  questions      CompetitionQuestion[]
+  attempts       Attempt[]
+  offlineResults OfflineResult[]
+  idempotency    StartIdempotency[]
+
+  @@index([status, startAt, endAt])
+  @@map("competitions")
+}
+
+model CompetitionQuestion {
+  id               BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  competitionId    BigInt @map("competition_id") @db.UnsignedBigInt
+  sourceQuestionId BigInt? @map("source_question_id") @db.UnsignedBigInt
+  ordinal          Int @db.UnsignedInt
+  score            Int @db.UnsignedInt
+  questionJson     Json @map("question_json")
+  answerKeyJson    Json @map("answer_key_json")
+  analysisJson     Json? @map("analysis_json")
+  competition      Competition @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  sourceQuestion   Question? @relation(fields: [sourceQuestionId], references: [id], onDelete: Restrict)
+  attemptQuestions AttemptQuestion[]
+
+  @@unique([competitionId, ordinal])
+  @@map("competition_questions")
+}
+
+model ParticipantSession {
+  id        BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  tokenHash String @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime @map("expires_at") @db.DateTime(3)
+  revokedAt DateTime? @map("revoked_at") @db.DateTime(3)
+  attempts  Attempt[]
+  idempotency StartIdempotency[]
+
+  @@index([expiresAt])
+  @@map("participant_sessions")
+}
+
+model Attempt {
+  id                   BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  competitionId        BigInt @map("competition_id") @db.UnsignedBigInt
+  participantSessionId BigInt @map("participant_session_id") @db.UnsignedBigInt
+  participantName      String @map("participant_name") @db.VarChar(50)
+  phoneCiphertext      String @map("phone_ciphertext") @db.VarChar(512)
+  phoneLookupHmac      String @map("phone_lookup_hmac") @db.Char(64)
+  status               AttemptStatus @default(IN_PROGRESS)
+  startedAt            DateTime @map("started_at") @db.DateTime(3)
+  expiresAt            DateTime @map("expires_at") @db.DateTime(3)
+  submittedAt          DateTime? @map("submitted_at") @db.DateTime(3)
+  finalizedAt          DateTime? @map("finalized_at") @db.DateTime(3)
+  effectiveFinishAt    DateTime? @map("effective_finish_at") @db.DateTime(3)
+  totalScore           Int? @map("total_score") @db.UnsignedInt
+  competition          Competition @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  participantSession   ParticipantSession @relation(fields: [participantSessionId], references: [id], onDelete: Restrict)
+  questions            AttemptQuestion[]
+  idempotency          StartIdempotency[]
+
+  @@index([status, expiresAt])
+  @@index([competitionId, totalScore])
+  @@index([competitionId, phoneLookupHmac])
+  @@map("attempts")
+}
+
+model StartIdempotency {
+  id                   BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  participantSessionId BigInt @map("participant_session_id") @db.UnsignedBigInt
+  competitionId        BigInt @map("competition_id") @db.UnsignedBigInt
+  keyHash              String @map("key_hash") @db.Char(64)
+  requestHash          String @map("request_hash") @db.Char(64)
+  attemptId            BigInt @map("attempt_id") @db.UnsignedBigInt
+  expiresAt            DateTime @map("expires_at") @db.DateTime(3)
+  participantSession   ParticipantSession @relation(fields: [participantSessionId], references: [id], onDelete: Restrict)
+  competition          Competition @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  attempt              Attempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@unique([participantSessionId, competitionId, keyHash])
+  @@index([expiresAt])
+  @@map("start_idempotency")
+}
+
+model AttemptQuestion {
+  id                    BigInt @id @default(autoincrement()) @db.UnsignedBigInt
+  attemptId             BigInt @map("attempt_id") @db.UnsignedBigInt
+  competitionQuestionId BigInt @map("competition_question_id") @db.UnsignedBigInt
+  ordinal               Int @db.UnsignedInt
+  questionJson          Json @map("question_json")
+  answerKeyJson         Json @map("answer_key_json")
+  analysisJson          Json? @map("analysis_json")
+  maxScore              Int @map("max_score") @db.UnsignedInt
+  attempt               Attempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+  competitionQuestion   CompetitionQuestion @relation(fields: [competitionQuestionId], references: [id], onDelete: Restrict)
+  answer                AttemptAnswer?
+
+  @@unique([attemptId, ordinal])
+  @@map("attempt_questions")
+}
+
+model AttemptAnswer {
+  attemptQuestionId BigInt @id @map("attempt_question_id") @db.UnsignedBigInt
+  selectedOptionIds Json @map("selected_option_ids")
+  revision          Int @default(0) @db.UnsignedInt
+  savedAt           DateTime @map("saved_at") @db.DateTime(3)
+  awardedScore      Int? @map("awarded_score") @db.UnsignedInt
+  question          AttemptQuestion @relation(fields: [attemptQuestionId], references: [id], onDelete: Restrict)
+
+  @@map("attempt_answers")
+}
+
+
+model OfflineResult {
+  id              BigInt      @id @default(autoincrement()) @db.UnsignedBigInt
+  competitionId   BigInt      @map("competition_id") @db.UnsignedBigInt
+  participantName String      @map("participant_name") @db.VarChar(50)
+  phoneCiphertext String      @map("phone_ciphertext") @db.VarChar(512)
+  phoneLookupHmac String      @map("phone_lookup_hmac") @db.Char(64)
+  dedupHash       String      @unique @map("dedup_hash") @db.Char(64)
+  score           Int         @db.UnsignedInt
+  completedAt     DateTime    @map("completed_at") @db.DateTime(3)
+  importedBy      BigInt      @map("imported_by") @db.UnsignedBigInt
+  importedAt      DateTime    @default(now()) @map("imported_at") @db.DateTime(3)
+  competition     Competition @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+
+  @@index([competitionId, completedAt])
+  @@map("offline_results")
+}

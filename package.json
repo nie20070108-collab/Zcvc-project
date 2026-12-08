@@ -1,0 +1,27 @@
+{
+  "name": "zcvc-cultural-quiz",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev -w @zcvc/web",
+    "dev:admin": "npm run dev -w @zcvc/admin",
+    "dev:api": "npm run dev -w @zcvc/api",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "db:validate": "prisma validate",
+    "db:generate": "prisma generate",
+    "db:check": "npm run db:generate && npm run build -w @zcvc/api && node scripts/check-db.mjs",
+    "db:seed-roles": "npm run db:generate && npm run build -w @zcvc/api && node scripts/seed-roles.mjs",
+    "admin:init": "npm run db:generate && npm run build -w @zcvc/api && node scripts/create-first-admin.mjs"
+  },
+  "engines": {
+    "node": ">=22 <27"
+  },
+  "devDependencies": {
+    "prisma": "7.10.1",
+    "typescript": "5.6.3"
+  }
+}
